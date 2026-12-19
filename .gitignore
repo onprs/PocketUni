@@ -1,0 +1,24 @@
+# 凭据
+.env
+.env.*
+!.env.example
+
+# 本地参考 APK
+*.apk
+*.xapk
+*.apks
+official-apks/
+
+# 构建产物
+bin/
+dist/
+*.exe
+*.test
+*.out
+coverage.*
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

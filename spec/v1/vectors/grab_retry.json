@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "description": "自动抢活动错误可重试性判定一致性测试向量",
+  "cases": [
+    { "name": "api-not-started", "kind": "api", "code": 500, "httpStatus": 200, "message": "报名未开始", "expectRetryable": true },
+    { "name": "api-not-open", "kind": "api", "code": 500, "httpStatus": 200, "message": "活动尚未开始报名", "expectRetryable": true },
+    { "name": "api-too-frequent", "kind": "api", "code": 500, "httpStatus": 200, "message": "操作过于频繁，请稍后再试", "expectRetryable": true },
+    { "name": "api-http-429", "kind": "api", "code": 0, "httpStatus": 429, "message": "Too Many Requests", "expectRetryable": true },
+    { "name": "api-code-429", "kind": "api", "code": 429, "httpStatus": 200, "message": "限流", "expectRetryable": true },
+    { "name": "api-system-busy", "kind": "api", "code": 500, "httpStatus": 200, "message": "系统繁忙", "expectRetryable": true },
+    { "name": "api-ended", "kind": "api", "code": 500, "httpStatus": 200, "message": "活动已结束", "expectRetryable": false },
+    { "name": "api-not-found", "kind": "api", "code": 9405, "httpStatus": 200, "message": "活动不存在", "expectRetryable": false },
+    { "name": "api-full", "kind": "api", "code": 500, "httpStatus": 200, "message": "名额已满", "expectRetryable": false },
+    { "name": "api-update-app", "kind": "api", "code": 500, "httpStatus": 200, "message": "请更新到最新版本", "expectRetryable": false },
+    { "name": "deadline-exceeded", "kind": "timeout", "expectRetryable": true },
+    { "name": "context-canceled", "kind": "canceled", "expectRetryable": false },
+    { "name": "network-eof", "kind": "error_text", "message": "unexpected EOF", "expectRetryable": true },
+    { "name": "network-reset", "kind": "error_text", "message": "read tcp: connection reset by peer", "expectRetryable": true },
+    { "name": "unknown-error", "kind": "error_text", "message": "invalid argument", "expectRetryable": false }
+  ]
+}

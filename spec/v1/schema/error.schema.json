@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/PocketUni/spec/v1/schema/error.schema.json",
+  "title": "PocketUni BridgeError",
+  "type": "object",
+  "required": ["code", "message", "retryable"],
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string",
+      "enum": [
+        "invalid_config",
+        "invalid_request",
+        "unknown_method",
+        "internal_error",
+        "cancelled",
+        "timeout",
+        "transport_error",
+        "protocol_error",
+        "api_error",
+        "unauthorized",
+        "materials_required",
+        "mobile_verification_required",
+        "job_not_found",
+        "runtime_closed",
+        "rate_limited",
+        "payload_too_large"
+      ]
+    },
+    "message": { "type": "string" },
+    "http_status": { "type": "integer" },
+    "retryable": { "type": "boolean" },
+    "upstream_code": { "type": "integer" },
+    "details": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  }
+}

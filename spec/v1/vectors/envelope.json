@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "description": "统一响应包络、错误文案提取与登录失效判据测试向量",
+  "cases": [
+    {
+      "name": "success-standard",
+      "httpStatus": 200,
+      "body": "{\"code\":0,\"message\":\"成功\",\"data\":{\"msg\":\"报名成功\"}}",
+      "expectSuccess": true,
+      "expectMessage": "报名成功",
+      "expectUnauthorized": false
+    },
+    {
+      "name": "success-fallback-envelope-msg",
+      "httpStatus": 200,
+      "body": "{\"code\":0,\"message\":\"\",\"msg\":\"操作成功\",\"data\":{}}",
+      "expectSuccess": true,
+      "expectMessage": "操作成功",
+      "expectUnauthorized": false
+    },
+    {
+      "name": "error-code-401",
+      "httpStatus": 200,
+      "body": "{\"code\":401,\"message\":\"未登录\",\"data\":{}}",
+      "expectSuccess": false,
+      "expectCode": 401,
+      "expectMessage": "未登录",
+      "expectUnauthorized": true
+    },
+    {
+      "name": "error-please-login-text",
+      "httpStatus": 200,
+      "body": "{\"code\":500,\"message\":\"Please Login first\",\"data\":{}}",
+      "expectSuccess": false,
+      "expectCode": 500,
+      "expectMessage": "Please Login first",
+      "expectUnauthorized": true
+    },
+    {
+      "name": "error-not-found-9405",
+      "httpStatus": 200,
+      "body": "{\"code\":9405,\"message\":\"活动不存在\",\"data\":{}}",
+      "expectSuccess": false,
+      "expectCode": 9405,
+      "expectMessage": "活动不存在",
+      "expectUnauthorized": false
+    },
+    {
+      "name": "error-http-502-non-json",
+      "httpStatus": 502,
+      "body": "<html>502 Bad Gateway</html>",
+      "expectSuccess": false,
+      "expectCode": 502,
+      "expectUnauthorized": false
+    },
+    {
+      "name": "error-http-200-invalid-json",
+      "httpStatus": 200,
+      "body": "not-json",
+      "expectSuccess": false,
+      "expectCode": 500,
+      "expectUnauthorized": false
+    },
+    {
+      "name": "error-http-500-with-zero-code",
+      "httpStatus": 500,
+      "body": "{\"code\":0,\"message\":\"内部异常\",\"data\":null}",
+      "expectSuccess": false,
+      "expectCode": 500,
+      "expectMessage": "内部异常",
+      "expectUnauthorized": false
+    }
+  ]
+}

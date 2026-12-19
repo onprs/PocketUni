@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "description": "报名材料字段校验与答案归一化一致性测试向量",
+  "cases": [
+    {
+      "name": "valid-text-and-optional-auto-fill",
+      "fields": [
+        { "id": 101, "title": "姓名", "type": 1, "must": 1 },
+        { "id": 102, "title": "备注", "type": 2, "must": 0 }
+      ],
+      "answers": [
+        { "mid": 101, "textVal": "张三", "attach": null }
+      ],
+      "expectError": false,
+      "expectPrepared": [
+        { "mid": 101, "textVal": "张三", "attach": [] },
+        { "mid": 102, "textVal": "", "attach": [] }
+      ]
+    },
+    {
+      "name": "missing-required-text-whitespace",
+      "fields": [
+        { "id": 201, "title": "学号", "type": 1, "must": 1 }
+      ],
+      "answers": [
+        { "mid": 201, "textVal": "   ", "attach": [] }
+      ],
+      "expectError": true
+    },
+    {
+      "name": "missing-required-attachment",
+      "fields": [
+        { "id": 301, "title": "证明材料", "type": 3, "must": 1 }
+      ],
+      "answers": [
+        { "mid": 301, "textVal": "已上传", "attach": [] }
+      ],
+      "expectError": true
+    },
+    {
+      "name": "valid-required-attachment",
+      "fields": [
+        { "id": 302, "title": "证明材料", "type": 3, "must": 1 }
+      ],
+      "answers": [
+        { "mid": 302, "textVal": "", "attach": [{ "id": 999, "url": "https://example.com/a.png" }] }
+      ],
+      "expectError": false,
+      "expectPrepared": [
+        { "mid": 302, "textVal": "", "attach": [{ "id": 999, "url": "https://example.com/a.png" }] }
+      ]
+    }
+  ]
+}

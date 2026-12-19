@@ -12,12 +12,21 @@ official-apks/
 # 构建产物
 bin/
 dist/
+coverage.*
+*.out
 /pocketuni
 /pocketuni.exe
+/pocketuni-bridge
+/pocketuni-bridge.exe
 *.exe
 *.test
-*.out
-coverage.*
+*.so
+*.dylib
+*.dll
+*.a
+*.aar
+*.xcframework
+*.wasm
 
 # 编辑器与系统文件
 .idea/

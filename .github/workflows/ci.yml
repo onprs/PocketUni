@@ -1,0 +1,110 @@
+name: Go 检查与跨语言验收
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: 检查与测试 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cgo: "1"
+          - os: windows-latest
+            cgo: "0"
+    env:
+      CGO_ENABLED: ${{ matrix.cgo }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Go 格式检查
+        if: runner.os == 'Linux'
+        run: |
+          files=$(gofmt -l .)
+          test -z "$files" || { printf '需要 gofmt：\n%s\n' "$files"; exit 1; }
+
+      - name: 依赖一致性检查
+        if: runner.os == 'Linux'
+        run: |
+          go mod verify
+          go mod tidy -diff
+
+      - name: 静态检查
+        run: go vet ./...
+
+      - name: 单元测试（Linux 含竞态检测与 C-ABI）
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+
+      - name: 单元测试（Windows）
+        if: runner.os == 'Windows'
+        run: go test -count=1 ./...
+
+      - name: 构建 CLI 与 Sidecar
+        run: go build -o "${{ runner.temp }}/" ./cmd/...
+
+      - name: Android、WASM 与脚本语法校验（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build . ./grab ./bridge ./adapters/mobile ./pocketunitest
+          GOOS=wasip1 GOARCH=wasm go build -o "${{ runner.temp }}/pocketuni.wasip1.wasm" ./adapters/wasm
+          GOOS=js GOARCH=wasm go build -o "${{ runner.temp }}/pocketuni.js.wasm" ./adapters/wasm
+          bash -n scripts/build-mobile.sh
+
+      - name: 构建 C-ABI 并运行 Python 跨语言黑盒验收（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          DIST_DIR="${{ runner.temp }}/dist" ./scripts/build-mobile.sh sidecar
+          DIST_DIR="${{ runner.temp }}/dist" ./scripts/build-mobile.sh desktop
+          POCKETUNI_BRIDGE_BIN="${{ runner.temp }}/dist/pocketuni-bridge" \
+          POCKETUNI_CABI_LIB="${{ runner.temp }}/dist/cabi-linux-amd64/libpocketuni.so" \
+          python3 tests/crosslang/test_conformance.py
+
+      - name: 安装 MinGW-w64 并验证 Windows C-ABI 与跨语言验收
+        id: msys2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-gcc
+
+      - name: 执行 Windows 构建脚本与跨语言黑盒验收
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin;$env:PATH"
+          $OutDir = Join-Path $env:RUNNER_TEMP "win-dist"
+          .\scripts\build-windows.ps1 -Target sidecar -DistDir $OutDir
+          .\scripts\build-windows.ps1 -Target cli -DistDir $OutDir
+          .\scripts\build-windows.ps1 -Target desktop -DistDir $OutDir
+          .\scripts\build-windows.ps1 -Target wasm -DistDir $OutDir
+          $env:POCKETUNI_BRIDGE_BIN = Join-Path $OutDir "pocketuni-bridge.exe"
+          $env:POCKETUNI_CABI_LIB = Join-Path $OutDir "cabi-windows-amd64\libpocketuni.dll"
+          python tests\crosslang\test_conformance.py
+
+      - name: 校验 OpenAPI 3.1 契约文件（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 -c '
+          import yaml
+          for path in ("spec/v1/platform-openapi.yaml", "spec/v1/bridge-openapi.yaml"):
+              doc = yaml.safe_load(open(path, encoding="utf-8"))
+              assert doc["openapi"] == "3.1.0" and len(doc["paths"]) > 0, path
+          print("OpenAPI specs ok")
+          '

@@ -10,8 +10,8 @@ import (
 
 // CreditFilter 是学分明细筛选参数。
 type CreditFilter struct {
-	Year   int
-	PUType int
+	Year   int `json:"year,omitempty"`
+	PUType int `json:"puType,omitempty"`
 }
 
 func (f CreditFilter) values() url.Values {
@@ -117,13 +117,13 @@ func (c *Client) GetCreditApplyModules(ctx context.Context, puType, year int) (*
 
 // CreditHistoryQuery 是学分记录查询参数。
 type CreditHistoryQuery struct {
-	Page   int
-	Limit  int
-	Year   int
-	Name   string
-	Type   int
-	IDs    []int64
-	PUType int
+	Page   int     `json:"page,omitempty"`
+	Limit  int     `json:"limit,omitempty"`
+	Year   int     `json:"year,omitempty"`
+	Name   string  `json:"name,omitempty"`
+	Type   int     `json:"type,omitempty"`
+	IDs    []int64 `json:"ids,omitempty"`
+	PUType int     `json:"puType,omitempty"`
 }
 
 func (q CreditHistoryQuery) payload() map[string]any {

@@ -1,4 +1,4 @@
-package pocketuni
+package pocketuni_test
 
 import (
 	"context"
@@ -6,6 +6,9 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	pocketuni "github.com/onprs/PocketUni"
+	"github.com/onprs/PocketUni/internal/envcfg"
 )
 
 // TestLiveEnv 使用当前目录 .env 中的真实账号验证登录、读取接口与 X-Sign。
@@ -16,14 +19,15 @@ func TestLiveEnv(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	creds, err := LoadCredentials("")
+
+	creds, err := envcfg.Load("")
 	if err != nil {
-		t.Fatalf("LoadCredentials failed: %v", err)
+		t.Fatalf("Load credentials failed: %v", err)
 	}
 	if creds.Username == "" || creds.Password == "" {
 		t.Fatalf("missing credentials in .env")
 	}
-	client := NewClient(Config{})
+	client := pocketuni.NewClient(pocketuni.Config{Device: creds.Device})
 	if creds.SchoolID == 0 {
 		if creds.School == "" {
 			t.Fatalf("missing school in .env")
@@ -34,10 +38,11 @@ func TestLiveEnv(t *testing.T) {
 		}
 		creds.SchoolID = school.ID
 	}
-	if _, err := client.Login(ctx, LoginRequest{
+	if _, err := client.Login(ctx, pocketuni.LoginRequest{
 		UserName: creds.Username,
 		Password: creds.Password,
 		SID:      creds.SchoolID,
+		Device:   creds.Device,
 	}); err != nil {
 		t.Fatalf("Login failed: %v", err)
 	}
@@ -45,7 +50,7 @@ func TestLiveEnv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CurrentUser failed: %v", err)
 	}
-	list, err := client.ListActivities(ctx, ActivityListQuery{Page: 1, Limit: 1})
+	list, err := client.ListActivities(ctx, pocketuni.ActivityListQuery{Page: 1, Limit: 1})
 	if err != nil {
 		t.Fatalf("ListActivities failed: %v", err)
 	}
@@ -60,19 +65,17 @@ func TestLiveEnv(t *testing.T) {
 	if _, err := client.GetCreditActivityModules(ctx, 0, 0); err != nil {
 		t.Fatalf("GetCreditActivityModules failed: %v", err)
 	}
-	if _, err := client.ServerTime(ctx); err != nil {
-		t.Fatalf("ServerTime failed: %v", err)
+	if _, err := client.CalibrateTime(ctx); err != nil {
+		t.Fatalf("CalibrateTime failed: %v", err)
 	}
-
-	// 使用不存在的活动验证 Go 实现的 X-Sign 能被服务端接受且无状态副作用。
 	_, err = client.JoinRaw(ctx, 1)
-	apiErr, ok := AsAPIError(err)
+	apiErr, ok := pocketuni.AsAPIError(err)
 	if !ok || apiErr.Code != 9405 {
 		t.Fatalf("X-Sign live check failed, expected code 9405, got %v", err)
 	}
-	if errors.Is(err, ErrUnauthorized) {
+	if errors.Is(err, pocketuni.ErrUnauthorized) {
 		t.Fatalf("unexpected unauthorized error: %v", err)
 	}
-	t.Logf("live ok: userId=%d activities=%d filters=%d totalCredit=%g serverSynced",
-		user.ID, list.PageInfo.Count, len(filters), overview.TotalCredit)
+	t.Logf("live ok: userId=%d activities=%d filters=%d totalCredit=%g offset=%s",
+		user.ID, list.PageInfo.Count, len(filters), overview.TotalCredit, client.ClockOffset())
 }

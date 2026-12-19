@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/PocketUni/spec/v1/schema/runtime.schema.json",
+  "title": "PocketUni RuntimeConfig",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "base_url": { "type": "string" },
+    "token": { "type": "string" },
+    "sid": { "type": "integer" },
+    "device": { "type": "string" },
+    "user_agent": { "type": "string" },
+    "proxy_url": { "type": "string" },
+    "extra_ca_pems": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "timeout_ms": { "type": "integer", "minimum": 0 },
+    "auto_relogin": { "type": "boolean" },
+    "sign_key_hex": { "type": "string" },
+    "sign_client": { "type": "string" },
+    "clock_offset_ms": { "type": "integer" }
+  }
+}

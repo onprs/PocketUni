@@ -1,4 +1,5 @@
-package pocketuni
+// Package envcfg 提供命令行工具与本地验证使用的 .env 及环境变量凭据加载能力。
+package envcfg
 
 import (
 	"bufio"
@@ -14,11 +15,11 @@ type Credentials struct {
 	SchoolID int64
 	Username string
 	Password string
+	Device   string
 }
 
-// LoadCredentials 从 .env 文件读取凭据，并用 POCKETUNI_* 环境变量覆盖。
-// 当 path 为空时使用当前目录的 .env。
-func LoadCredentials(path string) (Credentials, error) {
+// Load 从 .env 文件读取凭据，并用 POCKETUNI_* 环境变量覆盖。
+func Load(path string) (Credentials, error) {
 	if path == "" {
 		path = os.Getenv("POCKETUNI_ENV")
 	}
@@ -45,6 +46,7 @@ func LoadCredentials(path string) (Credentials, error) {
 	creds.School = firstValue(values, "school", "schoolname", "schoolName")
 	creds.Username = firstValue(values, "username", "userName")
 	creds.Password = firstValue(values, "password")
+	creds.Device = firstValue(values, "device")
 	sidRaw := firstValue(values, "schoolId", "schoolid", "sid")
 	if sidRaw != "" {
 		sid, parseErr := strconv.ParseInt(sidRaw, 10, 64)
@@ -62,6 +64,9 @@ func LoadCredentials(path string) (Credentials, error) {
 	}
 	if v := os.Getenv("POCKETUNI_PASSWORD"); v != "" {
 		creds.Password = v
+	}
+	if v := os.Getenv("POCKETUNI_DEVICE"); v != "" {
+		creds.Device = v
 	}
 	if v := os.Getenv("POCKETUNI_SCHOOL_ID"); v != "" {
 		sid, parseErr := strconv.ParseInt(v, 10, 64)
@@ -85,7 +90,6 @@ func firstValue(values map[string]string, keys ...string) string {
 func parseDotEnv(f *os.File) (map[string]string, error) {
 	values := map[string]string{}
 	scanner := bufio.NewScanner(f)
-	// 兼容较长的凭据或备注。
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	first := true
 	for scanner.Scan() {

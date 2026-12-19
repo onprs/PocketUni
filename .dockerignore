@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+!.env.example
+dist/
+bin/
+official-apks/
+*.apk
+*.exe
+*.so
+*.dylib
+*.dll
+*.aar
+*.xcframework
+*.wasm

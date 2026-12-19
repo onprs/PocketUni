@@ -4,30 +4,49 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // DefaultBaseURL 是平台默认 API 地址。
 const DefaultBaseURL = "https://apis.pocketuni.net"
 
-// Version 是封包版本号。
-const Version = "0.1.0"
+// DefaultDevice 是默认的登录设备标识。
+const DefaultDevice = "pc"
+
+// Version 是库版本号。
+const Version = "0.2.0"
+
+// CSTLocation 返回平台时间使用的固定北京时间时区（UTC+8）。
+func CSTLocation() *time.Location {
+	return time.FixedZone("CST", 8*60*60)
+}
 
 // Config 控制 Client 的创建参数。
 type Config struct {
-	BaseURL     string
-	Token       string
-	SID         int64
-	HTTPClient  *http.Client
-	UserAgent   string
-	Location    *time.Location
-	AutoRelogin *bool
+	BaseURL         string
+	Token           string
+	SID             int64
+	Device          string
+	HTTPClient      *http.Client
+	ProxyURL        string
+	ExtraCAPEMs     []string
+	Timeout         time.Duration
+	UserAgent       string
+	Location        *time.Location
+	AutoRelogin     *bool
+	Signer          *Signer
+	SessionStore    SessionStore
+	OnSessionChange func(Session)
+	Now             func() time.Time
+	ClockOffset     time.Duration
 }
 
 type requestOptions struct {
@@ -38,67 +57,171 @@ type requestOptions struct {
 
 // Client 是第二课堂 API 客户端，可安全地并发调用。
 type Client struct {
-	baseURL    string
-	userAgent  string
-	httpClient *http.Client
-	location   *time.Location
-	signer     *Signer
+	baseURL         string
+	defaultDevice   string
+	userAgent       string
+	httpClient      *http.Client
+	location        *time.Location
+	signer          *Signer
+	sessionStore    SessionStore
+	onSessionChange func(Session)
+	nowFn           func() time.Time
+	clockOffset     atomic.Int64
 
-	mu          sync.RWMutex
-	token       string
-	sid         int64
-	username    string
-	password    string
-	loginSID    int64
-	autoRelogin bool
-	reloginMu   sync.Mutex
+	mu           sync.RWMutex
+	sessionEpoch uint64
+	token        string
+	sid          int64
+	deadline     int64
+	device       string
+	username     string
+	password     string
+	loginSID     int64
+	loginDevice  string
+	loginType    int
+	autoRelogin  bool
+	reloginMu    sync.Mutex
 }
 
-// NewClient 创建 API 客户端。
+// NewClient 创建 API 客户端；若配置中存在非法 BaseURL、代理或自定义证书，将回退到默认传输配置。
+// 需要严格校验配置时请使用 NewClientE。
 func NewClient(cfg Config) *Client {
+	c, err := NewClientE(cfg)
+	if err != nil {
+		cfg.BaseURL = DefaultBaseURL
+		cfg.ProxyURL = ""
+		cfg.ExtraCAPEMs = nil
+		c, _ = NewClientE(cfg)
+	}
+	return c
+}
+
+// NewClientE 创建 API 客户端并严格校验代理地址与自定义根证书。
+func NewClientE(cfg Config) (*Client, error) {
 	baseURL := strings.TrimSpace(cfg.BaseURL)
 	if baseURL == "" {
 		baseURL = DefaultBaseURL
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
+	if _, err := url.ParseRequestURI(baseURL); err != nil {
+		return nil, fmt.Errorf("pocketuni: BaseURL 无效: %w", err)
+	}
+
+	defaultDevice := strings.TrimSpace(cfg.Device)
+	if defaultDevice == "" {
+		defaultDevice = DefaultDevice
+	}
+
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.MaxIdleConns = 100
 		transport.MaxIdleConnsPerHost = 16
 		transport.IdleConnTimeout = 90 * time.Second
+
+		tlsCfg, err := BuildTLSConfig(cfg.ExtraCAPEMs)
+		if err != nil {
+			return nil, err
+		}
+		transport.TLSClientConfig = tlsCfg
+
+		if proxyRaw := strings.TrimSpace(cfg.ProxyURL); proxyRaw != "" {
+			proxyURL, err := url.Parse(proxyRaw)
+			if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
+				return nil, fmt.Errorf("pocketuni: ProxyURL 无效: %q", proxyRaw)
+			}
+			transport.Proxy = http.ProxyURL(proxyURL)
+		}
+
+		timeout := cfg.Timeout
+		if timeout <= 0 {
+			timeout = 30 * time.Second
+		}
 		httpClient = &http.Client{
-			Timeout:   30 * time.Second,
+			Timeout:   timeout,
 			Transport: transport,
 		}
 	}
+
 	ua := strings.TrimSpace(cfg.UserAgent)
 	if ua == "" {
 		ua = "PocketUni-Go/" + Version
 	}
+
 	loc := cfg.Location
 	if loc == nil {
 		// 平台时间均按北京时间给出且不带时区，默认使用固定 UTC+8 时区。
-		loc = time.FixedZone("CST", 8*60*60)
+		loc = CSTLocation()
 	}
+
 	autoRelogin := true
 	if cfg.AutoRelogin != nil {
 		autoRelogin = *cfg.AutoRelogin
 	}
-	return &Client{
-		baseURL:     baseURL,
-		userAgent:   ua,
-		httpClient:  httpClient,
-		location:    loc,
-		signer:      NewSigner(),
-		token:       cfg.Token,
-		sid:         cfg.SID,
-		autoRelogin: autoRelogin,
+
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	c := &Client{
+		baseURL:         baseURL,
+		defaultDevice:   defaultDevice,
+		userAgent:       ua,
+		httpClient:      httpClient,
+		location:        loc,
+		sessionStore:    cfg.SessionStore,
+		onSessionChange: cfg.OnSessionChange,
+		nowFn:           nowFn,
+		token:           cfg.Token,
+		sid:             cfg.SID,
+		device:          defaultDevice,
+		autoRelogin:     autoRelogin,
+	}
+	c.clockOffset.Store(int64(cfg.ClockOffset))
+
+	if cfg.Signer != nil {
+		signerCopy := *cfg.Signer
+		if signerCopy.Now == nil {
+			signerCopy.Now = c.Now
+		}
+		c.signer = &signerCopy
+	} else {
+		signer := NewSigner()
+		signer.Now = c.Now
+		c.signer = signer
+	}
+
+	return c, nil
+}
+
+// Close 释放底层 HTTP 空闲连接资源。
+func (c *Client) Close() {
+	if c != nil && c.httpClient != nil {
+		c.httpClient.CloseIdleConnections()
 	}
 }
 
 // BaseURL 返回当前 API 根地址。
 func (c *Client) BaseURL() string { return c.baseURL }
+
+// Location 返回解析平台时间所用时区。
+func (c *Client) Location() *time.Location { return c.location }
+
+// Now 返回经服务端时钟偏移校准后的当前时间。
+func (c *Client) Now() time.Time {
+	return c.nowFn().Add(c.ClockOffset())
+}
+
+// ClockOffset 返回当前客户端持有的服务端时钟偏移量。
+func (c *Client) ClockOffset() time.Duration {
+	return time.Duration(c.clockOffset.Load())
+}
+
+// SetClockOffset 手动设置服务端时钟偏移量。
+func (c *Client) SetClockOffset(offset time.Duration) {
+	c.clockOffset.Store(int64(offset))
+}
 
 // SID 返回当前登录的学校 ID。
 func (c *Client) SID() int64 {
@@ -114,34 +237,104 @@ func (c *Client) Token() string {
 	return c.token
 }
 
-// IsLoggedIn 判断客户端是否已持有登录会话。
-func (c *Client) IsLoggedIn() bool {
+// Session 返回当前登录会话快照。
+func (c *Client) Session() Session {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.token != "" && c.sid != 0
+	return Session{
+		Token:    c.token,
+		SID:      c.sid,
+		Deadline: c.deadline,
+		Device:   c.device,
+	}
 }
 
-// SetSession 手动设置登录会话。
+// IsLoggedIn 判断客户端是否已持有有效登录会话。
+func (c *Client) IsLoggedIn() bool {
+	return c.Session().Valid()
+}
+
+// SetSession 手动设置登录会话（仅更新 token 与学校 ID）。
 func (c *Client) SetSession(token string, sid int64) {
-	c.mu.Lock()
-	c.token = token
-	c.sid = sid
-	c.mu.Unlock()
+	c.SetSessionState(Session{
+		Token:  token,
+		SID:    sid,
+		Device: c.defaultDevice,
+	})
 }
 
-// ClearSession 清除当前登录会话。
+// SetSessionState 设置完整的登录会话快照，并触发会话变更回调。
+func (c *Client) SetSessionState(session Session) {
+	c.mu.Lock()
+	c.sessionEpoch++
+	c.token = session.Token
+	c.sid = session.SID
+	c.deadline = session.Deadline
+	if strings.TrimSpace(session.Device) != "" {
+		c.device = session.Device
+	}
+	snapshot := Session{
+		Token:    c.token,
+		SID:      c.sid,
+		Deadline: c.deadline,
+		Device:   c.device,
+	}
+	c.mu.Unlock()
+	c.notifySessionChange(snapshot)
+}
+
+// RestoreSession 从已配置的 SessionStore 恢复会话。未配置或无有效会话时返回 false, nil。
+func (c *Client) RestoreSession(ctx context.Context) (bool, error) {
+	if c.sessionStore == nil {
+		return false, nil
+	}
+	session, err := c.sessionStore.Load(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !session.Valid() {
+		return false, nil
+	}
+	c.SetSessionState(session)
+	return true, nil
+}
+
+// SaveSession 将当前会话保存到已配置的 SessionStore。
+func (c *Client) SaveSession(ctx context.Context) error {
+	if c.sessionStore == nil {
+		return nil
+	}
+	return c.sessionStore.Save(ctx, c.Session())
+}
+
+// ClearSession 清除内存中的当前登录会话与重登凭据，并触发会话变更回调。
 func (c *Client) ClearSession() {
 	c.mu.Lock()
+	c.sessionEpoch++
 	c.token = ""
 	c.sid = 0
+	c.deadline = 0
 	c.username = ""
 	c.password = ""
 	c.loginSID = 0
+	c.loginDevice = ""
+	c.loginType = 0
 	c.mu.Unlock()
+	c.notifySessionChange(Session{})
 }
 
-// Location 返回解析平台时间所用时区。
-func (c *Client) Location() *time.Location { return c.location }
+func (c *Client) notifySessionChange(session Session) {
+	if c.onSessionChange != nil {
+		c.onSessionChange(session)
+	}
+}
+
+func (c *Client) persistSession(ctx context.Context, session Session) error {
+	if c.sessionStore == nil {
+		return nil
+	}
+	return c.sessionStore.Save(ctx, session)
+}
 
 type envelope struct {
 	Code    int             `json:"code"`
@@ -165,7 +358,12 @@ func decodeData(env *envelope, out any) error {
 		return nil
 	}
 	if err := json.Unmarshal(env.Data, out); err != nil {
-		return fmt.Errorf("pocketuni: 解析响应数据失败: %w", err)
+		return &ProtocolError{
+			Code:       500,
+			HTTPStatus: http.StatusOK,
+			Message:    "解析响应数据失败",
+			Err:        err,
+		}
 	}
 	return nil
 }
@@ -204,7 +402,6 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		maxAttempts = 2
 	}
 
-	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		var reader io.Reader
 		if bodyBytes != nil {
@@ -238,27 +435,30 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("pocketuni: 请求 %s %s 失败: %w", method, path, err)
+			return nil, &TransportError{Method: method, Path: path, Err: err}
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
 		if readErr != nil {
-			return nil, fmt.Errorf("pocketuni: 读取响应失败: %w", readErr)
+			return nil, &TransportError{Method: method, Path: path, Err: readErr}
 		}
 
 		var env envelope
 		decodeErr := json.Unmarshal(raw, &env)
 		if decodeErr != nil {
-			apiErr := &APIError{
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return nil, &ProtocolError{
+					Code:       500,
+					HTTPStatus: resp.StatusCode,
+					Message:    "响应不是有效 JSON",
+					Err:        decodeErr,
+				}
+			}
+			return nil, &APIError{
 				Code:       resp.StatusCode,
 				Message:    strings.TrimSpace(resp.Status),
 				HTTPStatus: resp.StatusCode,
 			}
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				apiErr.Message = "响应不是有效 JSON"
-				apiErr.Code = 500
-			}
-			return nil, apiErr
 		}
 		if env.Code == 0 && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
 			env.Code = resp.StatusCode
@@ -276,16 +476,17 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 					if reloginErr == nil {
 						continue
 					}
-					lastErr = reloginErr
+					var mobileErr *MobileVerificationRequiredError
+					if errors.As(reloginErr, &mobileErr) {
+						return nil, reloginErr
+					}
+					return nil, fmt.Errorf("%w: %w (relogin: %w)", ErrUnauthorized, apiErr, reloginErr)
 				}
-				return nil, fmt.Errorf("%w: %v", ErrUnauthorized, apiErr)
+				return nil, fmt.Errorf("%w: %w", ErrUnauthorized, apiErr)
 			}
 			return nil, apiErr
 		}
 		return &env, nil
-	}
-	if lastErr != nil {
-		return nil, lastErr
 	}
 	return nil, ErrUnauthorized
 }
@@ -304,12 +505,12 @@ func (c *Client) canRelogin() bool {
 
 // RawRequest 用于调用封包尚未封装的接口。
 type RawRequest struct {
-	Method      string
-	Path        string
-	Query       url.Values
-	Body        any
-	Signed      bool
-	WithoutAuth bool
+	Method      string     `json:"method"`
+	Path        string     `json:"path"`
+	Query       url.Values `json:"query,omitempty"`
+	Body        any        `json:"body,omitempty"`
+	Signed      bool       `json:"signed,omitempty"`
+	WithoutAuth bool       `json:"withoutAuth,omitempty"`
 }
 
 // Raw 发送原始 API 请求并返回 data 字段。
@@ -326,8 +527,8 @@ func (c *Client) Raw(ctx context.Context, req RawRequest) (json.RawMessage, erro
 
 // OperationResult 表示操作类接口的统一返回。
 type OperationResult struct {
-	Message string
-	Raw     json.RawMessage
+	Message string          `json:"message"`
+	Raw     json.RawMessage `json:"raw,omitempty"`
 }
 
 func operationResult(env *envelope) *OperationResult {

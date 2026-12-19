@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "description": "IntBool 容错布尔反序列化一致性测试向量",
+  "validCases": [
+    { "name": "int-zero", "rawJson": "0", "expectInt": 0, "expectBool": false },
+    { "name": "int-one", "rawJson": "1", "expectInt": 1, "expectBool": true },
+    { "name": "int-nonzero", "rawJson": "2", "expectInt": 2, "expectBool": true },
+    { "name": "bool-false", "rawJson": "false", "expectInt": 0, "expectBool": false },
+    { "name": "bool-true", "rawJson": "true", "expectInt": 1, "expectBool": true },
+    { "name": "null", "rawJson": "null", "expectInt": 0, "expectBool": false },
+    { "name": "float-zero", "rawJson": "0.0", "expectInt": 0, "expectBool": false },
+    { "name": "float-one", "rawJson": "1.0", "expectInt": 1, "expectBool": true }
+  ],
+  "invalidCases": [
+    { "name": "string-text", "rawJson": "\"yes\"" },
+    { "name": "array", "rawJson": "[]" },
+    { "name": "object", "rawJson": "{}" }
+  ]
+}

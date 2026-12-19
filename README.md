@@ -1,38 +1,96 @@
 # PocketUni
 
-适配第二课堂（口袋校园）的 Go 封包与命令行工具，提供账号登录、活动查询、报名管理、学分明细与实时活动自动抢能力。
+纯 Go 实现的第二课堂（口袋校园）原生 HTTP 协议库、离线签名原语集、自动抢活动引擎与跨语言桥接内核，零第三方依赖。支持作为 Go 模块直接集成，或通过 Android/iOS 原生库、C-ABI 动态库、WASM 纯计算模块与独立 CLI/Sidecar 接入任意编程体系。
 
-## 功能
+## 功能概览
 
-- 学校识别与账号登录，自动维护登录状态
-- 活动列表筛选、详情、报名材料、签名报名、取消报名与取消申请
-- 收藏、我的活动、我管理的活动、活动公告、成员与评价
-- 待签到/待签退列表、活动筛选字典
-- 第二课堂学分总览、模块与活动类学分明细
-- 实时自动抢：轮询发现新活动或指定活动 ID，按报名开始时间触发，失败自动重试，支持报名材料、演练模式与事件回调
-- `Raw` 方法调用扩展接口
+- **身份验证与会话管理**：学校列表查询、精确解析（`ResolveSchool`）、账号登录（保留设备标识）、单飞自动续期、可插拔会话存储（`SessionStore`）与登录态变更回调；触发手机号确认时通过 `MobileVerificationRequiredError` 保留完整引导响应。
+- **服务端时钟校准**：基于 `/apis/system/time` 计算本地与服务端时间偏移（`CalibrateTime`），自动联动 `X-Sign` 签名时间戳与自动抢活动触发时刻。
+- **活动与第二课堂学分全覆盖**：覆盖 35 个已验证平台接口，包括活动筛选字典、列表、详情、基础信息、报名材料校验与提交、签名报名、取消/取消申请、收藏、我的活动、管理的活动、待签到/待签退、公告、成员、评价、学分总览/模块/明细以及 `Raw` 扩展调用。
+- **实时自动抢活动引擎（`grab`）**：独立子包，支持指定活动 ID 或轮询列表筛选、按报名开始时间准点触发、失败自动重试、报名材料自动提交、演练模式与事件流推送。
+- **跨语言与移动端多形态接入**：通过统一 JSON-Envelope 命令总线与后台任务事件流（`bridge`），同时提供移动端 `gomobile` 门面（`adapters/mobile`，支持宿主注入 OkHttp/URLSession、安全存储与事件回调）、极简 C-ABI 原生库（`adapters/cabi`，兼容 Flutter `dart:ffi` / Android `jniLibs` / iOS `XCFramework` / Python / Node.js / Rust / C#）、WASM 纯离线计算入口（`adapters/wasm`）及独立 Sidecar（`cmd/pocketuni-bridge`，支持 HTTP/Unix Socket + SSE 与 stdio NDJSON）。
+- **Android 根证书自动适配**：在 Android 平台自动补充加载 `/apex/com.android.conscrypt/cacerts` 系统根证书目录，并支持按需附加自定义 PEM 根证书与代理。
+- **版本化契约与测试向量**：随库提供 [spec/v1](spec/v1/)（平台 35 接口 OpenAPI 3.1、Sidecar OpenAPI 3.1、JSON Schema、签名/协议/业务流规范与 6 组跨语言一致性黄金向量）。
 
-## 环境要求
+## 系统要求
 
-Go 1.22 及以上版本。
+- Go `1.22+`
+- 构建 C-ABI 原生库时需要对应平台的 C 编译器（Linux/macOS 使用 `gcc`/`clang`，Windows 使用 MinGW-w64）
+- 构建 Android / iOS 原生产物时需要 Android NDK（Android 15+ 16KB 页对齐需 NDK r28+）或 macOS Xcode（以及可选 `gomobile`）
 
-## 安装
+## 安装与使用
 
-命令行工具：
-
-```bash
-go install github.com/onprs/PocketUni/cmd/pocketuni@latest
-```
-
-作为依赖：
+### 1. Go 原生模块
 
 ```bash
 go get github.com/onprs/PocketUni
 ```
 
-## 配置
+```go
+package main
 
-复制 `.env.example` 为 `.env` 并填写：
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	pocketuni "github.com/onprs/PocketUni"
+	"github.com/onprs/PocketUni/grab"
+)
+
+func main() {
+	ctx := context.Background()
+	client := pocketuni.NewClient(pocketuni.Config{
+		Device:       "pc",
+		SessionStore: pocketuni.NewMemorySessionStore(),
+	})
+	defer client.Close()
+
+	school, err := client.ResolveSchool(ctx, "你的学校")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := client.Login(ctx, pocketuni.LoginRequest{
+		UserName: "你的账号",
+		Password: "你的密码",
+		SID:      school.ID,
+	}); err != nil {
+		log.Fatal(err)
+	}
+	_, _ = client.CalibrateTime(ctx)
+
+	result, err := client.ListActivities(ctx, pocketuni.ActivityListQuery{
+		Page: 1, Limit: 10, Status: 1, Sort: 1,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(len(result.List))
+
+	summary, err := grab.Run(ctx, client, grab.Config{
+		IDs:           []int64{123456789},
+		RetryInterval: 100 * time.Millisecond,
+		RetryWindow:   5 * time.Second,
+		DryRun:        true,
+		Once:          true,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("%+v\n", summary)
+}
+```
+
+### 2. 命令行工具（`cmd/pocketuni`）
+
+从 [GitHub Releases](https://github.com/onprs/PocketUni/releases) 下载对应平台预编译包，或通过 Go 安装：
+
+```bash
+go install github.com/onprs/PocketUni/cmd/pocketuni@latest
+```
+
+在工作目录创建 `.env` 文件（也支持通过 `POCKETUNI_SCHOOL` / `POCKETUNI_SCHOOL_ID`、`POCKETUNI_USERNAME`、`POCKETUNI_PASSWORD`、`POCKETUNI_DEVICE` 环境变量直接配置）：
 
 ```dotenv
 school=你的学校
@@ -40,17 +98,7 @@ username=你的账号
 password=你的密码
 ```
 
-支持用学校 ID 替代学校名称：
-
-```dotenv
-schoolId=你的学校ID
-```
-
-学校名称或 ID 可通过 `pocketuni schools --query 学校名称` 查询。
-
-环境变量可覆盖 `.env` 中的配置：`POCKETUNI_SCHOOL`、`POCKETUNI_SCHOOL_ID`、`POCKETUNI_USERNAME`、`POCKETUNI_PASSWORD`、`POCKETUNI_ENV`。`.env` 已加入 `.gitignore`。
-
-## 命令行
+常用命令示例：
 
 ```bash
 pocketuni login
@@ -62,116 +110,55 @@ pocketuni cancel 123456789
 pocketuni cancel-apply --reason "时间冲突" 123456789
 pocketuni my
 pocketuni credit --details
+pocketuni grab --title 讲座 --dry-run --once
+pocketuni logout
 ```
 
-自动抢活动：
+CLI 默认在系统缓存目录保存并复用会话，可通过 `--session <路径>` 指定路径或 `--no-session` 禁用。
+
+### 3. 跨语言 Sidecar 与子进程（`cmd/pocketuni-bridge`）
 
 ```bash
-# 演练扫描一轮，不提交报名
-pocketuni grab --dry-run --once
-# 按名称监控并演练
-pocketuni grab --title 讲座 --dry-run
-# 指定活动并真实报名
-pocketuni grab --id 123456789 --answers answers.json
-# 监控新活动并直接报名
-pocketuni grab --title 志愿 --poll 1s --retry-interval 100ms
+go install github.com/onprs/PocketUni/cmd/pocketuni-bridge@latest
 ```
 
-`grab` 常用参数：
+- **HTTP / Unix Socket + SSE Sidecar 模式**（默认仅监听 `127.0.0.1:18775`，监听非回环地址时必须设置 `--token` 或 `POCKETUNI_BRIDGE_TOKEN`，完整 OpenAPI 见 [spec/v1/bridge-openapi.yaml](spec/v1/bridge-openapi.yaml)）：
+  ```bash
+  pocketuni-bridge serve --listen 127.0.0.1:18775
+  # Unix Socket（Linux / macOS）
+  pocketuni-bridge serve --listen unix:///tmp/pocketuni-bridge.sock
+  ```
+  主要端点：`GET /healthz`、`GET /v1/meta`、`POST /v1/engines`、`DELETE /v1/engines/{handle}`、`POST /v1/invoke`、`POST /v1/cancel`、`POST /v1/jobs`、`DELETE /v1/jobs/{jobID}`、`GET /v1/jobs/{jobID}/events` 与 `GET /v1/jobs/{jobID}/stream`（SSE）。
+- **stdio NDJSON 子进程模式**（适合 Python / Node.js / Electron / Tauri）：
+  ```bash
+  pocketuni-bridge stdio
+  ```
+  向标准输入逐行发送 `{"api_version":"v1","call_id":"c1","method":"meta.info"}`，可随时发送 `{"method":"bridge.cancel","payload":{"call_id":"c1"}}` 取消在途请求。
+- **Docker Sidecar 容器**（克隆仓库后构建）：
+  ```bash
+  docker build -t pocketuni-bridge .
+  docker run -p 18775:18775 -e POCKETUNI_BRIDGE_TOKEN=your-secret-token pocketuni-bridge
+  ```
 
-- `--id` 指定活动 ID，可重复
-- `--title` / `--exclude` 按名称包含/排除匹配，可重复
-- `--category` 活动分类 ID
-- `--poll` 列表轮询间隔，默认 `1s`
-- `--retry-interval` 重试间隔，默认 `100ms`
-- `--retry-window` 重试窗口，默认 `5s`
-- `--max-attempts` 最大尝试次数，0 表示窗口内不限
-- `--pre-start` 提前尝试时间，默认 `0`
-- `--dry-run` 演练，不向平台提交报名或材料
-- `--once` 只扫描一轮
-- `--answers` 报名材料答案 JSON
-- `--json` 按行输出事件 JSON
+### 4. 移动端与进程内 FFI / WASM 接入
 
-命令行参数放在位置参数之前，例如 `pocketuni join --answers answers.json <活动ID>`。
+- **C-ABI 原生库**（适用 iOS Swift、Android Kotlin/JNI、Flutter `dart:ffi`、React Native、Python `ctypes`、Node.js `koffi`、Rust、C#）：头文件位于 [adapters/cabi/include/pocketuni.h](adapters/cabi/include/pocketuni.h)，仅导出 `pocketuni_abi_version`、`pocketuni_runtime_new`、`pocketuni_runtime_free`、`pocketuni_invoke`、`pocketuni_cancel`、`pocketuni_bytes_free` 六个函数。Flutter 绑定参考见 [examples/flutter/pocketuni_ffi.dart](examples/flutter/pocketuni_ffi.dart)。
+- **Android / iOS `gomobile` 门面**：包路径 `github.com/onprs/PocketUni/adapters/mobile`，支持 `Hooks` 注入宿主 HTTP 传输、安全会话存储与实时事件回调。
+- **WASM 纯计算入口**：包路径 `github.com/onprs/PocketUni/adapters/wasm`，开放无网络依赖的 `X-Sign` 生成/校验、报名材料校验、北京时间解析、时钟偏移计算与重试分类。
 
-报名材料答案示例：
+跨平台与移动端原生构建命令见 [docs/development/cross-language-build.md](docs/development/cross-language-build.md)。
 
-```json
-[
-  {"mid": 123, "textVal": "张三", "attach": []},
-  {"mid": 456, "textVal": "", "attach": [{"id": 789, "url": ""}]}
-]
-```
+## 公开包与契约一览
 
-字段 `mid` 来自 `pocketuni activity <活动ID>` 的输出；附件字段的 `id` 为平台上传接口返回的附件 ID。
+- `github.com/onprs/PocketUni`：核心客户端 `Client`、`SessionStore`、`Signer` 与全部 35 个平台接口封装。
+- `github.com/onprs/PocketUni/grab`：独立自动抢活动调度引擎。
+- `github.com/onprs/PocketUni/bridge`：跨语言 JSON-Envelope 命令总线 `Engine`、句柄注册表 `Registry`、宿主 Hooks 与托管后台任务事件流。
+- `github.com/onprs/PocketUni/adapters/mobile`：面向 `gomobile bind` 的 Android / iOS 绑定层。
+- `github.com/onprs/PocketUni/adapters/cabi`：C-ABI 原生共享/静态库导出入口。
+- `github.com/onprs/PocketUni/adapters/wasm`：WASM（`wasip1` / `js`）纯计算入口。
+- `github.com/onprs/PocketUni/pocketunitest`：覆盖全部 35 个接口的集成测试 Mock 服务构造辅助。
+- `spec/v1/`：[platform-openapi.yaml](spec/v1/platform-openapi.yaml)、[bridge-openapi.yaml](spec/v1/bridge-openapi.yaml)、[schema/](spec/v1/schema/) 与 [vectors/](spec/v1/vectors/)。
 
-## 作为库使用
+## 许可证
 
-```go
-package main
-
-import (
-    "context"
-    "fmt"
-    "log"
-
-    pocketuni "github.com/onprs/PocketUni"
-)
-
-func main() {
-    ctx := context.Background()
-    creds, err := pocketuni.LoadCredentials(".env")
-    if err != nil {
-        log.Fatal(err)
-    }
-    client := pocketuni.NewClient(pocketuni.Config{})
-    school, err := client.ResolveSchool(ctx, creds.School)
-    if err != nil {
-        log.Fatal(err)
-    }
-    if _, err := client.Login(ctx, pocketuni.LoginRequest{
-        UserName: creds.Username,
-        Password: creds.Password,
-        SID:      school.ID,
-    }); err != nil {
-        log.Fatal(err)
-    }
-
-    result, err := client.ListActivities(ctx, pocketuni.ActivityListQuery{
-        Page: 1, Limit: 10, Status: 1, Sort: 1,
-    })
-    if err != nil {
-        log.Fatal(err)
-    }
-    fmt.Println(len(result.List))
-}
-```
-
-自动抢活动：
-
-```go
-summary, err := client.AutoGrab(ctx, pocketuni.GrabConfig{
-    IDs:           []int64{123456789},
-    RetryInterval: 100 * time.Millisecond,
-    RetryWindow:   5 * time.Second,
-    OnEvent: func(ev pocketuni.GrabEvent) {
-        fmt.Println(ev.Type, ev.ActivityID, ev.Message)
-    },
-})
-```
-
-未设置 `Once` 时，`AutoGrab` 持续运行到 `ctx` 取消；`IDs` 为空时通过 `Query` 轮询活动列表发现新活动。报名材料可通过 `MaterialAnswers` 或 `MaterialProvider` 提供。
-
-封包同时提供 `Raw` 方法调用尚未封装的接口：
-
-```go
-data, err := client.Raw(ctx, pocketuni.RawRequest{
-    Method: "POST",
-    Path:   "/apis/activity/collect/add",
-    Body:   map[string]any{"activityId": 123456789},
-})
-```
-
-## 时间说明
-
-平台活动时间按北京时间（UTC+8）解析。自动抢按本机时钟触发；运行设备建议开启系统时间同步。`SyncServerTime` 可估算本机与服务端的时间偏差。
+本项目采用 [MIT License](LICENSE) 开源许可。

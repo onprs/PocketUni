@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/onprs/PocketUni/spec/v1/schema/envelope.schema.json",
+  "title": "PocketUni Bridge Envelope",
+  "$defs": {
+    "EnvelopeRequest": {
+      "type": "object",
+      "required": ["method"],
+      "additionalProperties": false,
+      "properties": {
+        "api_version": { "type": "string", "const": "v1" },
+        "call_id": { "type": "string" },
+        "method": { "type": "string", "minLength": 1 },
+        "payload": {}
+      }
+    },
+    "EnvelopeResponse": {
+      "type": "object",
+      "required": ["api_version", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "api_version": { "type": "string", "const": "v1" },
+        "call_id": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "data": {},
+        "error": { "$ref": "./error.schema.json" }
+      }
+    },
+    "JobEvent": {
+      "type": "object",
+      "required": ["seq", "job_id", "method", "type", "timestamp"],
+      "additionalProperties": false,
+      "properties": {
+        "seq": { "type": "integer", "minimum": 1 },
+        "job_id": { "type": "string" },
+        "method": { "type": "string" },
+        "type": { "type": "string" },
+        "terminal": { "type": "boolean" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "payload": {},
+        "error": { "$ref": "./error.schema.json" }
+      }
+    }
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "description": "X-Sign AES-128-CBC-PKCS7 跨语言一致性测试向量",
+  "defaultKeyHex": "797900130531022b0d110b09041d3c0b",
+  "defaultKeyBytes": [121, 121, 0, 19, 5, 49, 2, 43, 13, 17, 11, 9, 4, 29, 60, 11],
+  "alphabet": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+  "validCases": [
+    {
+      "name": "default-web-standard",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "ivHex": "000102030405060708090a0b0c0d0e0f",
+      "echo": "AbCdEfGh12345678",
+      "timestamp": "1700000000",
+      "client": "web",
+      "plaintext": "{\"echo\":\"AbCdEfGh12345678\",\"timestamp\":\"1700000000\",\"client\":\"web\"}",
+      "expectedBase64": "AAECAwQFBgcICQoLDA0OD4cZ+PaXBPGECcQlmEd667vWHUzmoi0bvnKcjadCGFO/m2UiWwO06tfceXhq8XjrVpycahkUnOkAMlQZb8GyDwxKNZdSBvkQmi2BQ34DQeYA"
+    },
+    {
+      "name": "default-android-client",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "ivHex": "101112131415161718191a1b1c1d1e1f",
+      "echo": "0123456789abcdef",
+      "timestamp": "1766131200",
+      "client": "android",
+      "plaintext": "{\"echo\":\"0123456789abcdef\",\"timestamp\":\"1766131200\",\"client\":\"android\"}",
+      "expectedBase64": "EBESExQVFhcYGRobHB0eH498ZWgWs2dw3xPQxuTLP64uxtywXGxrIYz+Nv/mNp7z4UtkXDINlaCS82EeNaEmfffWTTLk/UYZ3xyqUV/wE5tj4r1D8Jz9ML+KGHejc2eB"
+    },
+    {
+      "name": "pkcs7-full-block-80bytes",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "ivHex": "ffeeddccbbaa99887766554433221100",
+      "echo": "ZZZZ0000aaaa9999",
+      "timestamp": "1700000000",
+      "client": "pocketuni-mobile",
+      "plaintext": "{\"echo\":\"ZZZZ0000aaaa9999\",\"timestamp\":\"1700000000\",\"client\":\"pocketuni-mobile\"}",
+      "expectedBase64": "/+7dzLuqmYh3ZlVEMyIRAPik2LfVu6e6TTw9FRORWVxwG1G1cgKadfAVtWeOEMPl9dChyL8StIdHcvEViL0/EDEENJRmNTTBsLF2W6sTAMvvUvmcuMdfYplbM8erOV3wT8uEACOdmj8/pLUb0cz75Q=="
+    },
+    {
+      "name": "custom-key-ios",
+      "keyHex": "00112233445566778899aabbccddeeff",
+      "ivHex": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "echo": "PocketUniMobile1",
+      "timestamp": "1735689600",
+      "client": "ios",
+      "plaintext": "{\"echo\":\"PocketUniMobile1\",\"timestamp\":\"1735689600\",\"client\":\"ios\"}",
+      "expectedBase64": "obLD1OX2BxgpOktcbX6PkMW1ap7He7hfEehr2+oipdx0CG59cXPBxU+gZR9YLXdecaoUANLCB+R/ljIcAshlDpBlF90xSDhGXRlvu1yyk+9XH8D0rSee1xpYsL3yJnqR"
+    }
+  ],
+  "invalidDecodeCases": [
+    {
+      "name": "empty-sign",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "base64": "",
+      "reason": "empty"
+    },
+    {
+      "name": "invalid-base64",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "base64": "!!!not-base64!!!",
+      "reason": "base64"
+    },
+    {
+      "name": "too-short",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "base64": "AAECAwQFBgcICQoLDA0ODw==",
+      "reason": "length"
+    },
+    {
+      "name": "tampered-padding",
+      "keyHex": "797900130531022b0d110b09041d3c0b",
+      "base64": "/+7dzLuqmYh3ZlVEMyIRAPik2LfVu6e6TTw9FRORWVxwG1G1cgKadfAVtWeOEMPl9dChyL8StIdHcvEViL0/EDEENJRmNTTBsLF2W6sTAMvvUvmcuMdfYplbM8erOV3wT8uEACOdmj8/pLUb0cz7Gg==",
+      "reason": "padding"
+    }
+  ]
+}

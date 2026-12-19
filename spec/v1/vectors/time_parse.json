@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "description": "平台北京时间（UTC+8）解析与时钟偏差估算测试向量",
+  "parseCases": [
+    {
+      "name": "standard-datetime",
+      "input": "2026-09-01 08:00:00",
+      "expectUnixSeconds": 1788220800
+    },
+    {
+      "name": "trimmed-datetime",
+      "input": "  2026-01-01 00:00:00  ",
+      "expectUnixSeconds": 1767196800
+    }
+  ],
+  "invalidParseCases": [
+    { "name": "empty", "input": "" },
+    { "name": "whitespace", "input": "   " },
+    { "name": "date-only", "input": "2026-09-01" },
+    { "name": "iso-with-z", "input": "2026-09-01T08:00:00Z" }
+  ],
+  "offsetCases": [
+    {
+      "name": "local-behind-server-by-1500ms",
+      "requestStartUnixMs": 1700000000000,
+      "requestEndUnixMs": 1700000000200,
+      "serverTimestampSeconds": 1700000001,
+      "expectOffsetMs": 1400
+    },
+    {
+      "name": "local-ahead-of-server-by-1000ms",
+      "requestStartUnixMs": 1700000002000,
+      "requestEndUnixMs": 1700000002400,
+      "serverTimestampSeconds": 1700000001,
+      "expectOffsetMs": -700
+    }
+  ]
+}

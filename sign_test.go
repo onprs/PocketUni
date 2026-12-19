@@ -1,14 +1,16 @@
-package pocketuni
+package pocketuni_test
 
 import (
 	"bytes"
 	"testing"
 	"time"
+
+	pocketuni "github.com/onprs/PocketUni"
 )
 
 func TestSignerProducesValidXSign(t *testing.T) {
 	fixedNow := time.Unix(1700000000, 0)
-	signer := &Signer{
+	signer := &pocketuni.Signer{
 		Now:  func() time.Time { return fixedNow },
 		Rand: bytes.NewReader(bytes.Repeat([]byte{3}, 256)),
 	}
@@ -16,14 +18,17 @@ func TestSignerProducesValidXSign(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Sign failed: %v", err)
 	}
-	if err := verifyMockSign(sign, fixedNow); err != nil {
-		t.Fatalf("sign verification failed: %v", err)
+	payload, err := pocketuni.DecryptSign(sign, nil)
+	if err != nil {
+		t.Fatalf("DecryptSign failed: %v", err)
+	}
+	if payload.Timestamp != "1700000000" || payload.Client != "web" {
+		t.Fatalf("unexpected payload: %+v", payload)
 	}
 }
 
 func TestSignerUsesRandomIVAndEcho(t *testing.T) {
-	signer := NewSigner()
-	now := time.Now()
+	signer := pocketuni.NewSigner()
 	first, err := signer.Sign()
 	if err != nil {
 		t.Fatalf("Sign failed: %v", err)
@@ -35,17 +40,20 @@ func TestSignerUsesRandomIVAndEcho(t *testing.T) {
 	if first == second {
 		t.Fatalf("two signatures should differ")
 	}
-	if err := verifyMockSign(first, now); err != nil {
+	if _, err := pocketuni.DecryptSign(first, nil); err != nil {
 		t.Fatalf("first signature invalid: %v", err)
 	}
-	if err := verifyMockSign(second, now); err != nil {
+	if _, err := pocketuni.DecryptSign(second, nil); err != nil {
 		t.Fatalf("second signature invalid: %v", err)
 	}
 }
 
-func TestSignerRejectsBadKey(t *testing.T) {
-	signer := &Signer{Key: []byte{1, 2, 3}}
+func TestSignerRejectsBadKeyOrIV(t *testing.T) {
+	signer := &pocketuni.Signer{Key: []byte{1, 2, 3}}
 	if _, err := signer.Sign(); err == nil {
 		t.Fatalf("expected invalid key length error")
+	}
+	if _, err := pocketuni.NewSigner().SignWithParams("0123456789abcdef", 1700000000, []byte{1, 2, 3}); err == nil {
+		t.Fatalf("expected invalid iv length error")
 	}
 }

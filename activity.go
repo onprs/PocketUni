@@ -3,7 +3,6 @@ package pocketuni
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -22,23 +21,23 @@ type PageInfo struct {
 
 // ActivityListQuery 是活动列表筛选参数。
 type ActivityListQuery struct {
-	Page          int
-	Limit         int
-	Sort          int
-	Title         string
-	PUType        *int
-	Status        int
-	Categorys     []int64
-	SubCategoryID []int64
-	Cids          []int64
-	Oids          []int64
-	Tids          []int64
-	AllowYears    []int64
-	AllowTribes   []int64
-	IsAudit       []int
-	Jx            []int
-	JxModule      []int
-	Extra         map[string]any
+	Page          int            `json:"page,omitempty"`
+	Limit         int            `json:"limit,omitempty"`
+	Sort          int            `json:"sort,omitempty"`
+	Title         string         `json:"title,omitempty"`
+	PUType        *int           `json:"puType,omitempty"`
+	Status        int            `json:"status,omitempty"`
+	Categorys     []int64        `json:"categorys,omitempty"`
+	SubCategoryID []int64        `json:"subCategoryId,omitempty"`
+	Cids          []int64        `json:"cids,omitempty"`
+	Oids          []int64        `json:"oids,omitempty"`
+	Tids          []int64        `json:"tids,omitempty"`
+	AllowYears    []int64        `json:"allowYears,omitempty"`
+	AllowTribes   []int64        `json:"allowTribes,omitempty"`
+	IsAudit       []int          `json:"isAudit,omitempty"`
+	Jx            []int          `json:"jx,omitempty"`
+	JxModule      []int          `json:"jxModule,omitempty"`
+	Extra         map[string]any `json:"extra,omitempty"`
 }
 
 func (q ActivityListQuery) payload() map[string]any {
@@ -461,7 +460,8 @@ func (c *Client) GetJoinMaterials(ctx context.Context, activityID int64) ([]Join
 	return data.List, nil
 }
 
-func prepareMaterialAnswers(fields []JoinMaterialField, answers []MaterialAnswer) ([]MaterialAnswer, error) {
+// PrepareMaterialAnswers 校验必填项并补齐非必填报名材料字段，返回可直接提交的答案列表。
+func PrepareMaterialAnswers(fields []JoinMaterialField, answers []MaterialAnswer) ([]MaterialAnswer, error) {
 	if len(fields) == 0 {
 		return nil, nil
 	}
@@ -493,7 +493,7 @@ func prepareMaterialAnswers(fields []JoinMaterialField, answers []MaterialAnswer
 				if title == "" {
 					title = strconv.FormatInt(field.ID, 10)
 				}
-				return nil, fmt.Errorf("pocketuni: 报名材料缺少必填项 %q", title)
+				return nil, fmt.Errorf("%w: 报名材料缺少必填项 %q", ErrInvalidArgument, title)
 			}
 		}
 		prepared = append(prepared, answer)
@@ -537,7 +537,7 @@ func (c *Client) JoinActivity(ctx context.Context, activityID int64, answers ...
 		if len(answers) == 0 {
 			return nil, &MaterialsRequiredError{ActivityID: activityID, Fields: fields}
 		}
-		prepared, prepErr := prepareMaterialAnswers(fields, answers)
+		prepared, prepErr := PrepareMaterialAnswers(fields, answers)
 		if prepErr != nil {
 			return nil, prepErr
 		}
@@ -910,7 +910,7 @@ type ActivityEvaluateRequest struct {
 // SubmitActivityEvaluate 提交活动评价。
 func (c *Client) SubmitActivityEvaluate(ctx context.Context, req ActivityEvaluateRequest) (*OperationResult, error) {
 	if req.ActivityID == 0 {
-		return nil, errors.New("pocketuni: 活动 ID 不能为空")
+		return nil, fmt.Errorf("%w: 活动 ID 不能为空", ErrInvalidArgument)
 	}
 	env, err := c.do(ctx, http.MethodPost, "/apis/activity/evaluate/add", nil, req, requestOptions{})
 	if err != nil {
@@ -919,14 +919,23 @@ func (c *Client) SubmitActivityEvaluate(ctx context.Context, req ActivityEvaluat
 	return operationResult(env), nil
 }
 
-func (c *Client) parseActivityTime(value string) (time.Time, error) {
+// ParsePlatformTime 按指定时区解析平台时间字符串（格式 2006-01-02 15:04:05）。loc 为空时默认使用 UTC+8。
+func ParsePlatformTime(value string, loc *time.Location) (time.Time, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return time.Time{}, errors.New("时间为空")
+		return time.Time{}, fmt.Errorf("%w: 时间为空", ErrInvalidArgument)
 	}
-	t, err := time.ParseInLocation("2006-01-02 15:04:05", value, c.location)
+	if loc == nil {
+		loc = CSTLocation()
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", value, loc)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("无法解析时间 %q: %w", value, err)
+		return time.Time{}, fmt.Errorf("%w: 无法解析时间 %q: %w", ErrInvalidArgument, value, err)
 	}
 	return t, nil
+}
+
+// ParseActivityTime 按客户端配置的平台时区解析活动时间字符串。
+func (c *Client) ParseActivityTime(value string) (time.Time, error) {
+	return ParsePlatformTime(value, c.location)
 }

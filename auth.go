@@ -57,7 +57,7 @@ func (c *Client) FindSchools(ctx context.Context, keyword string) ([]School, err
 func (c *Client) ResolveSchool(ctx context.Context, name string) (School, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return School{}, errors.New("pocketuni: 学校名称不能为空")
+		return School{}, fmt.Errorf("%w: 学校名称不能为空", ErrInvalidArgument)
 	}
 	schools, err := c.ListSchools(ctx)
 	if err != nil {
@@ -79,9 +79,9 @@ func (c *Client) ResolveSchool(ctx context.Context, name string) (School, error)
 		}
 	}
 	if len(suggestions) > 0 {
-		return School{}, fmt.Errorf("pocketuni: 未找到学校 %q，你可能想找：%s", name, strings.Join(suggestions, "、"))
+		return School{}, fmt.Errorf("%w: 未找到学校 %q，你可能想找：%s", ErrInvalidArgument, name, strings.Join(suggestions, "、"))
 	}
-	return School{}, fmt.Errorf("pocketuni: 未找到学校 %q", name)
+	return School{}, fmt.Errorf("%w: 未找到学校 %q", ErrInvalidArgument, name)
 }
 
 // LoginRequest 是账号登录参数。
@@ -168,57 +168,84 @@ type LoginResult struct {
 	YouthAuth    JSONAny     `json:"youthAuth"`
 }
 
-func (c *Client) loginInternal(ctx context.Context, req LoginRequest) (*LoginResult, error) {
+func (c *Client) loginInternal(ctx context.Context, req LoginRequest) (*LoginResult, string, error) {
 	if strings.TrimSpace(req.UserName) == "" {
-		return nil, errors.New("pocketuni: 账号不能为空")
+		return nil, "", fmt.Errorf("%w: 账号不能为空", ErrInvalidArgument)
 	}
 	if req.Password == "" {
-		return nil, errors.New("pocketuni: 密码不能为空")
+		return nil, "", fmt.Errorf("%w: 密码不能为空", ErrInvalidArgument)
 	}
 	if req.SID == 0 {
-		return nil, errors.New("pocketuni: 学校 ID 不能为空")
+		return nil, "", fmt.Errorf("%w: 学校 ID 不能为空", ErrInvalidArgument)
 	}
-	if req.Device == "" {
-		req.Device = "pc"
+	device := strings.TrimSpace(req.Device)
+	if device == "" {
+		device = c.defaultDevice
 	}
+	if device == "" {
+		device = DefaultDevice
+	}
+	req.Device = device
+
 	env, err := c.do(ctx, http.MethodPost, "/uc/user/login", nil, req, requestOptions{noAuth: true, noRelogin: true})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var result LoginResult
 	if err := decodeData(env, &result); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if result.Token == "" {
-		return nil, errors.New("pocketuni: 登录响应中缺少 token")
+		return nil, "", errors.New("pocketuni: 登录响应中缺少 token")
 	}
 	if result.SID == 0 {
 		result.SID = req.SID
 	}
 	if result.MobileLogin.NeedCheck {
-		return nil, errors.New("pocketuni: 登录需要验证手机号，请在官网完成验证")
+		return nil, "", &MobileVerificationRequiredError{Result: &result}
 	}
-	return &result, nil
+	return &result, device, nil
 }
 
-// Login 使用账号密码登录，并在客户端内保存会话。
+// Login 使用账号密码登录，并在客户端内保存会话；若配置了 SessionStore 会先持久化再提交内存状态。
 func (c *Client) Login(ctx context.Context, req LoginRequest) (*LoginResult, error) {
 	c.reloginMu.Lock()
 	defer c.reloginMu.Unlock()
-	result, err := c.loginInternal(ctx, req)
+
+	result, device, err := c.loginInternal(ctx, req)
 	if err != nil {
 		return nil, err
 	}
+
+	sid := result.SID
+	if sid == 0 {
+		sid = req.SID
+	}
+	snapshot := Session{
+		Token:    result.Token,
+		SID:      sid,
+		Deadline: result.Deadline,
+		Device:   device,
+	}
+
+	if err := c.persistSession(ctx, snapshot); err != nil {
+		return nil, err
+	}
+
 	c.mu.Lock()
-	c.token = result.Token
-	c.sid = result.SID
+	c.sessionEpoch++
+	c.token = snapshot.Token
+	c.sid = snapshot.SID
+	c.deadline = snapshot.Deadline
+	c.device = snapshot.Device
 	c.username = req.UserName
 	c.password = req.Password
-	c.loginSID = result.SID
-	if c.loginSID == 0 {
-		c.loginSID = req.SID
-	}
+	c.loginSID = snapshot.SID
+	c.loginDevice = device
+	c.loginType = req.Type
 	c.mu.Unlock()
+
+	c.notifySessionChange(snapshot)
 	return result, nil
 }
 
@@ -227,33 +254,72 @@ func (c *Client) relogin(ctx context.Context, oldToken string) error {
 	defer c.reloginMu.Unlock()
 
 	c.mu.RLock()
+	startEpoch := c.sessionEpoch
 	currentToken := c.token
 	username := c.username
 	password := c.password
 	loginSID := c.loginSID
+	loginDevice := c.loginDevice
+	loginType := c.loginType
 	c.mu.RUnlock()
+
 	if currentToken != "" && currentToken != oldToken {
 		return nil
 	}
 	if username == "" || password == "" || loginSID == 0 {
 		return ErrUnauthorized
 	}
-	result, err := c.loginInternal(ctx, LoginRequest{
+
+	result, device, err := c.loginInternal(ctx, LoginRequest{
 		UserName: username,
 		Password: password,
 		SID:      loginSID,
-		Device:   "pc",
+		Device:   loginDevice,
+		Type:     loginType,
 	})
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	c.token = result.Token
-	c.sid = result.SID
-	if c.sid == 0 {
-		c.sid = loginSID
+
+	sid := result.SID
+	if sid == 0 {
+		sid = loginSID
 	}
+	snapshot := Session{
+		Token:    result.Token,
+		SID:      sid,
+		Deadline: result.Deadline,
+		Device:   device,
+	}
+
+	// 检查在途重登期间是否已被 ClearSession/Logout/SetSessionState 变更会话代际。
+	c.mu.RLock()
+	epochUnchanged := c.sessionEpoch == startEpoch && c.username != ""
+	c.mu.RUnlock()
+	if !epochUnchanged {
+		return ErrUnauthorized
+	}
+
+	if err := c.persistSession(ctx, snapshot); err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	if c.sessionEpoch != startEpoch || c.username == "" {
+		c.mu.Unlock()
+		if c.sessionStore != nil {
+			_ = c.sessionStore.Clear(ctx)
+		}
+		return ErrUnauthorized
+	}
+	c.sessionEpoch++
+	c.token = snapshot.Token
+	c.sid = snapshot.SID
+	c.deadline = snapshot.Deadline
+	c.device = snapshot.Device
 	c.mu.Unlock()
+
+	c.notifySessionChange(snapshot)
 	return nil
 }
 
@@ -270,13 +336,18 @@ func (c *Client) CurrentUser(ctx context.Context) (*UserInfo, error) {
 	return &user, nil
 }
 
-// Logout 退出当前会话。
+// Logout 退出当前会话并清理持久化存储。
 func (c *Client) Logout(ctx context.Context) error {
 	_, err := c.do(ctx, http.MethodGet, "/uc/user/exit", nil, nil, requestOptions{noRelogin: true})
 	if err != nil {
 		return err
 	}
 	c.ClearSession()
+	if c.sessionStore != nil {
+		if clearErr := c.sessionStore.Clear(ctx); clearErr != nil {
+			return clearErr
+		}
+	}
 	return nil
 }
 
@@ -377,18 +448,33 @@ func (c *Client) ServerTime(ctx context.Context) (time.Time, error) {
 	return time.Unix(data.Timestamp, 0), nil
 }
 
-// SyncServerTime 估算本地时间与服务端时间的偏差（服务端精度为秒）。
+// EstimateClockOffset 根据请求起止时刻与服务端整秒时间戳估算时钟偏差。
+func EstimateClockOffset(reqStart, reqEnd time.Time, serverTimestamp int64) time.Duration {
+	mid := reqStart.Add(reqEnd.Sub(reqStart) / 2)
+	// 服务端返回整秒，取该秒中点作为估计值。
+	estimated := time.Unix(serverTimestamp, 0).Add(500 * time.Millisecond)
+	return estimated.Sub(mid)
+}
+
+// SyncServerTime 估算本地时间与服务端时间的偏差（服务端精度为秒），不修改客户端当前偏移。
 func (c *Client) SyncServerTime(ctx context.Context) (time.Duration, error) {
-	start := time.Now()
+	start := c.nowFn()
 	server, err := c.ServerTime(ctx)
 	if err != nil {
 		return 0, err
 	}
-	end := time.Now()
-	mid := start.Add(end.Sub(start) / 2)
-	// 服务端返回整秒，取该秒中点作为估计值。
-	estimated := server.Add(500 * time.Millisecond)
-	return estimated.Sub(mid), nil
+	end := c.nowFn()
+	return EstimateClockOffset(start, end, server.Unix()), nil
+}
+
+// CalibrateTime 获取服务端时间偏差并应用到当前客户端，后续签名与抢活动调度均使用校准后时钟。
+func (c *Client) CalibrateTime(ctx context.Context) (time.Duration, error) {
+	offset, err := c.SyncServerTime(ctx)
+	if err != nil {
+		return 0, err
+	}
+	c.SetClockOffset(offset)
+	return offset, nil
 }
 
 // UserHomeStats 表示首页个人统计。

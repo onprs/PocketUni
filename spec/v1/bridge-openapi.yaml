@@ -1,0 +1,417 @@
+openapi: 3.1.0
+info:
+  title: PocketUni Bridge Sidecar API
+  version: 0.2.0
+  summary: pocketuni-bridge 本地 HTTP / Unix Socket + SSE 桥接服务契约
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: http://127.0.0.1:18775
+    description: 默认本地回环监听地址
+security:
+  - BridgeBearer: []
+
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      summary: 健康检查
+      security: []
+      responses:
+        "200":
+          description: 服务正常
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+
+  /v1/meta:
+    get:
+      operationId: getMeta
+      summary: 获取桥接契约版本与支持的方法清单
+      responses:
+        "200":
+          description: 成功返回元信息
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /v1/engines:
+    post:
+      operationId: createEngine
+      summary: 创建独立的运行时句柄
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RuntimeConfig"
+      responses:
+        "200":
+          description: 创建成功并返回 handle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "410":
+          $ref: "#/components/responses/RuntimeClosedError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+
+  /v1/engines/{handle}:
+    delete:
+      operationId: closeEngine
+      summary: 关闭并释放指定运行时句柄
+      parameters:
+        - name: handle
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: uint64
+      responses:
+        "200":
+          description: 关闭结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /v1/invoke:
+    post:
+      operationId: invokeMethod
+      summary: 执行同步命令、离线计算原语或后台任务控制方法
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HTTPInvokeRequest"
+      responses:
+        "200":
+          description: 标准 JSON-Envelope 响应
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+
+  /v1/cancel:
+    post:
+      operationId: cancelCall
+      summary: 协作式取消指定 call_id 对应的在途调用
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [call_id]
+              properties:
+                handle:
+                  type: integer
+                  format: uint64
+                call_id:
+                  type: string
+      responses:
+        "200":
+          description: 取消结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+
+  /v1/jobs:
+    post:
+      operationId: startJob
+      summary: 启动后台自动抢活动任务
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                handle:
+                  type: integer
+                  format: uint64
+                method:
+                  type: string
+                  default: grab.run
+                params:
+                  type: object
+                  additionalProperties: true
+      responses:
+        "200":
+          description: 启动成功并返回 job_id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "413":
+          $ref: "#/components/responses/PayloadTooLargeError"
+
+  /v1/jobs/{jobID}:
+    delete:
+      operationId: stopJob
+      summary: 停止运行中的后台任务
+      parameters:
+        - name: jobID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: handle
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: uint64
+      responses:
+        "200":
+          description: 停止结果
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /v1/jobs/{jobID}/events:
+    get:
+      operationId: pollJobEvents
+      summary: 按序号长轮询后台任务增量事件
+      parameters:
+        - name: jobID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: handle
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: uint64
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: wait_ms
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+            maximum: 30000
+      responses:
+        "200":
+          description: 增量事件批次
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnvelopeResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+
+  /v1/jobs/{jobID}/stream:
+    get:
+      operationId: streamJobEvents
+      summary: 通过 SSE 实时订阅后台任务事件流
+      parameters:
+        - name: jobID
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: handle
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: uint64
+        - name: after_seq
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int64
+            default: 0
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: 标准 SSE 断线重连序号（未显式传入 after_seq 查询参数时生效）
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+      responses:
+        "200":
+          description: Server-Sent Events 实时事件流
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/InvalidRequestError"
+        "401":
+          $ref: "#/components/responses/UnauthorizedError"
+        "404":
+          $ref: "#/components/responses/NotFoundError"
+        "410":
+          $ref: "#/components/responses/RuntimeClosedError"
+
+components:
+  securitySchemes:
+    BridgeBearer:
+      type: http
+      scheme: bearer
+      description: "监听非回环地址时必须携带的访问令牌：Authorization: Bearer <token>"
+
+  responses:
+    InvalidRequestError:
+      description: 请求参数、查询参数或 JSON 请求体无效
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EnvelopeResponse"
+    UnauthorizedError:
+      description: 缺少或提供了无效的 Bearer 访问令牌
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EnvelopeResponse"
+    NotFoundError:
+      description: 指定的引擎句柄或后台任务不存在
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EnvelopeResponse"
+    RuntimeClosedError:
+      description: 桥接服务或引擎句柄已关闭
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EnvelopeResponse"
+    PayloadTooLargeError:
+      description: 请求体超出单请求大小上限
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/EnvelopeResponse"
+
+  schemas:
+    RuntimeConfig:
+      type: object
+      properties:
+        base_url:
+          type: string
+        token:
+          type: string
+        sid:
+          type: integer
+          format: int64
+        device:
+          type: string
+        user_agent:
+          type: string
+        proxy_url:
+          type: string
+        extra_ca_pems:
+          type: array
+          items:
+            type: string
+        timeout_ms:
+          type: integer
+        auto_relogin:
+          type: boolean
+        sign_key_hex:
+          type: string
+        sign_client:
+          type: string
+        clock_offset_ms:
+          type: integer
+          format: int64
+
+    HTTPInvokeRequest:
+      type: object
+      required: [method]
+      properties:
+        handle:
+          type: integer
+          format: uint64
+        api_version:
+          type: string
+          default: v1
+        call_id:
+          type: string
+        method:
+          type: string
+        payload: {}
+
+    BridgeError:
+      type: object
+      required: [code, message, retryable]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        http_status:
+          type: integer
+        retryable:
+          type: boolean
+        upstream_code:
+          type: integer
+        details:
+          type: object
+          additionalProperties: true
+
+    EnvelopeResponse:
+      type: object
+      required: [api_version, ok]
+      properties:
+        api_version:
+          type: string
+        call_id:
+          type: string
+        ok:
+          type: boolean
+        data: {}
+        error:
+          $ref: "#/components/schemas/BridgeError"

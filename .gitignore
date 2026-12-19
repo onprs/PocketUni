@@ -12,6 +12,8 @@ official-apks/
 # 构建产物
 bin/
 dist/
+/pocketuni
+/pocketuni.exe
 *.exe
 *.test
 *.out

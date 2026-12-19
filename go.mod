@@ -1,3 +1,3 @@
 module github.com/onprs/PocketUni
 
-go 1.27.3
+go 1.22.0
